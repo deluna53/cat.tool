@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CAT Tool</title>
+<style>
+:root{color-scheme:light dark;--bg:#f3f6f8;--card:#fff;--ink:#17232d;--line:#c9d4dc;--accent:#175e7a;--ok:#dcefe3}
+@media(prefers-color-scheme:dark){:root{--bg:#121b22;--card:#1b2831;--ink:#e5edf2;--line:#34454f;--accent:#72bfdc;--ok:#1d3b2c}}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:960px;margin:auto;padding:16px}
+h1{font-size:1.4rem}
+textarea,input{box-sizing:border-box;width:100%;font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:4px;padding:8px}
+button,.file{font:inherit;color:var(--accent);background:var(--card);border:1px solid var(--accent);border-radius:4px;padding:6px 12px;cursor:pointer;display:inline-block}
+.bar{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
+.seg{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:10px 0;border-top:1px solid var(--line)}
+.seg.done textarea{background:var(--ok)}
+.hint{grid-column:1/-1;font-size:.85rem}
+@media(max-width:600px){.seg{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<main>
+<h1>CAT Tool</h1>
+<textarea id="src" rows="5" placeholder="Tempel teks sumber di sini"></textarea>
+<div class="bar">
+  <button id="split">Buat segmen</button>
+  <label class="file">Buka .txt <input type="file" id="txt" accept=".txt" hidden></label>
+  <button id="outTxt">Unduh terjemahan</button>
+  <button id="outTm">Unduh memori (JSON)</button>
+  <label class="file">Impor memori <input type="file" id="tmIn" accept=".json" hidden></label>
+</div>
+<input id="gloss" placeholder="Glosarium, contoh: computer=komputer; file=berkas">
+<p id="status" role="status">Ctrl+Enter untuk konfirmasi segmen.</p>
+<div id="list"></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d } catch { return d } };
+const state = load('cat-state', {segs: [], tm: {}, gloss: ''});
+const save = () => { try { localStorage.setItem('cat-state', JSON.stringify(state)) } catch { $('status').textContent = 'Tidak bisa menyimpan. Unduh hasil sebelum menutup.' } };
+
+// Kemiripan teks: koefisien Dice atas pasangan huruf (0-1)
+function similarity(a, b) {
+  const pairs = s => { s = s.toLowerCase(); return Array.from({length: Math.max(s.length - 1, 0)}, (_, i) => s.slice(i, i + 2)) };
+  const x = pairs(a), y = pairs(b), total = x.length + y.length;
+  let hit = 0;
+  for (const p of x) { const i = y.indexOf(p); if (i > -1) { hit++; y.splice(i, 1) } }
+  return total ? 2 * hit / total : +(a === b);
+}
+const bestMatch = s => Object.entries(state.tm)
+  .map(([src, tgt]) => ({src, tgt, score: similarity(s, src)}))
+  .filter(m => m.score >= 0.7).sort((a, b) => b.score - a.score)[0];
+
+function hintFor(source) {
+  const out = [];
+  const m = bestMatch(source);
+  if (m) out.push(`Cocok ${Math.floor(m.score * 100)}%: ${m.tgt}`);
+  for (const pair of state.gloss.split(';')) {
+    const [term, tr] = pair.split('=').map(v => v?.trim());
+    if (term && tr && source.toLowerCase().includes(term.toLowerCase())) out.push(`${term} → ${tr}`);
+  }
+  return out.join(' | ');
+}
+
+function render() {
+  $('list').replaceChildren(...state.segs.map((seg, i) => {
+    const row = document.createElement('div');
+    row.className = 'seg' + (seg.done ? ' done' : '');
+    const src = document.createElement('div');
+    src.textContent = `${i + 1}. ${seg.source}`;
+    const tgt = document.createElement('textarea');
+    tgt.value = seg.target;
+    tgt.setAttribute('aria-label', `Terjemahan segmen ${i + 1}`);
+    tgt.oninput = () => { seg.target = tgt.value; seg.done = false; row.classList.remove('done'); save() };
+    tgt.onkeydown = e => {
+      if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey) || !tgt.value.trim()) return;
+      seg.done = true;
+      state.tm[seg.source] = seg.target;
+      save(); render();
+      document.querySelectorAll('.seg textarea')[i + 1]?.focus();
+    };
+    const hint = document.createElement('div');
+    hint.className = 'hint';
+    hint.textContent = hintFor(seg.source);
+    row.append(src, tgt, hint);
+    return row;
+  }));
+}
+
+$('split').onclick = () => {
+  const parts = $('src').value.split(/(?<=[.!?])\s+|\n+/).map(s => s.trim()).filter(Boolean);
+  if (!parts.length) return $('status').textContent = 'Isi teks sumber dulu.';
+  if (state.segs.some(s => s.target && !s.done) && !confirm('Ada draf belum dikonfirmasi. Ganti semua segmen?')) return;
+  state.segs = parts.map(source => {
+    const exact = state.tm[source];
+    return {source, target: exact ?? '', done: exact !== undefined};
+  });
+  save(); render();
+};
+function download(name, text) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], {type: 'text/plain;charset=utf-8'}));
+  a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+$('outTxt').onclick = () => download('terjemahan.txt', state.segs.map(s => s.target || s.source).join('\n'));
+$('outTm').onclick = () => download('memori.json', JSON.stringify(state.tm, null, 2));
+$('txt').onchange = async e => { const f = e.target.files[0]; if (f) $('src').value = await f.text() };
+$('tmIn').onchange = async e => {
+  try {
+    Object.assign(state.tm, JSON.parse(await e.target.files[0].text()));
+    save(); render(); $('status').textContent = 'Memori diimpor.';
+  } catch { $('status').textContent = 'File JSON tidak valid.' }
+};
+$('gloss').value = state.gloss;
+$('gloss').onchange = e => { state.gloss = e.target.value; save(); render() };
+render();
+</script>
+</body>
+</html>
